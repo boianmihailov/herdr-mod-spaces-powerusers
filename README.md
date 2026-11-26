@@ -13,10 +13,10 @@ A [Herdr](https://herdr.dev) mod: the Spaces sidebar for people with many spaces
 
 ## Add it
 
-Ask your agent in Herdr: *"Add the Herdr mod from &lt;this repo's URL&gt;"*. Or by hand:
+Ask your agent in Herdr: *"Add the Herdr mod from https://github.com/boianmihailov/herdr-mod-spaces-powerusers"*. Or by hand:
 
 ```sh
-git clone <this repo's URL> herdr-mod-spaces-powerusers
+git clone https://github.com/boianmihailov/herdr-mod-spaces-powerusers.git herdr-mod-spaces-powerusers
 cp -R herdr-mod-spaces-powerusers/mods/spaces-powerusers ~/.config/herdr-app/mods/
 herdr-app check ~/.config/herdr-app/mods/spaces-powerusers
 herdr-app do layout.clone '{"name":"main","as":"main-powerusers"}'

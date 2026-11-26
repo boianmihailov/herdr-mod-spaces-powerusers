@@ -1,10 +1,16 @@
+// spaces-powerusers: Herdr's shipped `spaces` sidebar (herdr-app 0.1.18, Apache-2.0,
+// https://github.com/herdrdev/herdr-app) for people with many spaces.
+// Changed from the original: a sort menu (Your order, Name, Last used) with the
+// last-use record it sorts by, and dragging only while the list is in your order.
+
 // Workspace spaces: stable colored avatars, worktrees under their checkout,
 // grouped by machine when more than one is known. After a space's name, the repo
 // its first terminal is in now, only where unusual: branch, ahead/behind. Agent state lives in the agents list, not here. Click to
-// switch, right-click for its menu, drag to reorder.
+// switch, right-click for its menu, drag to reorder. The header's sort shows the list in your
+// order, by name or by last use.
 
 import { View, div, svg } from "gpui-kit";
-import { v_flex, h_flex, ScrollHandle } from "gpui-base";
+import { v_flex, h_flex, ScrollHandle, Popover } from "gpui-base";
 import { spaces, machines, panes, run, openOverlay, exec, hc, theme, shared, setShared, watchFolder, window, layout } from "herdr";
 
 function find(node, id) {
@@ -68,6 +74,23 @@ function spaceAvatar(name) {
   return EMOJI.exec(name)?.[0] ?? ([...name][0]?.toUpperCase() ?? "?");
 }
 
+// How the list can be shown. "user" is the saved order: dragging changes it, and
+// space.next and alt+number follow it. The others change only how this list shows it.
+const SORTS = [["user", "Your order"], ["name", "Name"], ["recent", "Last used"]];
+
+// A name as people read it: without its leading emoji, case aside.
+const plain = (name) => name.slice(EMOJI.exec(name)?.[0].length ?? 0).trim().toLowerCase();
+// Numbers inside names count as numbers: "web2" comes before "web10".
+function byName(a, b) {
+  const x = plain(a).match(/\d+|\D+/g) ?? [], y = plain(b).match(/\d+|\D+/g) ?? [];
+  for (let i = 0; i < x.length && i < y.length; i++) {
+    if (x[i] === y[i]) continue;
+    if (/^\d/.test(x[i]) && /^\d/.test(y[i]) && Number(x[i]) !== Number(y[i])) return Number(x[i]) - Number(y[i]);
+    return x[i] < y[i] ? -1 : 1;
+  }
+  return x.length - y.length;
+}
+
 // A space speaks up only when something in it needs you.
 export function glyph(status) {
   return status === "blocked" || status === "done" ? "●" : "·";
@@ -102,6 +125,13 @@ export default class Spaces extends View {
       for (const state of Object.values(this.reconnecting)) state.busy = false;
     } catch { this.reconnecting = {}; }
     try { this.folded = new Set(JSON.parse(localStorage.getItem("machines.folded") ?? "[]")); } catch { this.folded = new Set(); }
+    const sort = localStorage.getItem("spaces.sort");
+    this.sort = SORTS.some(([key]) => key === sort) ? sort : "user";
+    this.sortOpen = false;
+    try {
+      this.used = JSON.parse(localStorage.getItem("spaces.used") ?? "{}"); // space -> when it was last shown, ms
+      if (!this.used || typeof this.used !== "object" || Array.isArray(this.used)) this.used = {};
+    } catch { this.used = {}; }
     this.refreshMachines(cx);
     cx.timer.every(15000, cx => this.refreshMachines(cx));
     // Refresh only when the refs could have changed (see `due`).
@@ -111,6 +141,7 @@ export default class Spaces extends View {
   checkNew(cx) {
     const now = Date.now();
     const sp = spaces();
+    this.noteUse(sp, now);
     for (const s of sp) if (!this.shown.has(s.id)) this.born[s.id] ??= now;
     const due = this.due(now, sp, panes());
     if (due.size) this.refreshGit(due, cx);
@@ -350,9 +381,65 @@ export default class Spaces extends View {
     return out.filter(r => this.shown.has(r.w.id));
   }
 
+  // When each space was last shown: the time it was opened, and again when it was left.
+  noteUse(sp, now) {
+    const active = sp.find((s) => s.active)?.id ?? null;
+    if (active === this.lastActive) return;
+    if (this.lastActive) this.used[this.lastActive] = now;
+    if (active) this.used[active] = now;
+    this.lastActive = active;
+    // Closed spaces are forgotten, except on a machine whose spaces can't be read now.
+    const ids = new Set(sp.map((s) => s.id));
+    const ready = new Set(machines().filter((m) => m.layout === "ready").map((m) => m.name ?? ""));
+    for (const id of Object.keys(this.used)) {
+      const slash = id.indexOf("/");
+      if (!ids.has(id) && ready.has(slash < 0 ? "" : id.slice(0, slash))) delete this.used[id];
+    }
+    localStorage.setItem("spaces.used", JSON.stringify(this.used));
+  }
+
+  // Last used: shown (the shown space is in use now), or an agent in it changed state.
+  lastUsed(w) {
+    if (w.active) return Infinity;
+    return Math.max(this.used[w.id] ?? 0, ...(w.tabs ?? []).map((c) => c.changed_at ?? 0));
+  }
+
+  // The rows in the chosen sort, each worktree still under its checkout.
+  // Only the list changes: the saved order isn't touched.
+  arranged(rows) {
+    const by = {
+      name: (a, b) => byName(a.w.name, b.w.name) || a.i - b.i,
+      recent: (a, b) => this.lastUsed(b.w) - this.lastUsed(a.w) || a.i - b.i,
+    }[this.sort];
+    if (!by) return rows;
+    // A checkout and its worktrees move together, the worktrees sorted among themselves.
+    const families = [];
+    for (const r of rows) {
+      const last = families.at(-1);
+      if (r.tree && last && last[0].g?.repo === r.g?.repo) last.push(r);
+      else families.push([r]);
+    }
+    const sorted = families.map((f) => [f[0], ...f.slice(1).sort(by)]);
+    // A family goes by its checkout's name, or by its most recently used space.
+    const lead = (f) => this.sort === "name" ? f[0] : f.reduce((a, b) => (by(a, b) <= 0 ? a : b));
+    sorted.sort((a, b) => by(lead(a), lead(b)));
+    return sorted.flatMap((f) => f.map((r, n) => (r.tree ? { ...r, tree: n === f.length - 1 ? "└─" : "├─" } : r)));
+  }
+
+  // Dragging changes the saved order, so it's only offered while the list shows it.
+  canDrag() {
+    return this.sort === "user";
+  }
+
+  sortBy(key) {
+    this.sort = key;
+    this.sortOpen = false;
+    localStorage.setItem("spaces.sort", key);
+  }
+
   // The rows, under a header per machine once one isn't this computer.
   grouped(t, collapsed) {
-    const rows = this.ordered();
+    const rows = this.arranged(this.ordered());
     const draw = (r) => (collapsed ? this.compact(r, t) : this.row(r, t));
     // Where the active space's row lands among the children this returns: the list scrolls by its direct
     // children, and machine headers, login notes and loading rows count too.
@@ -489,6 +576,7 @@ export default class Spaces extends View {
         this.over = w.id;
       })
       .on_mouse_move((_e, cx) => {
+        if (!this.canDrag()) return;
         const source = spaces().find(s => s.id === this.pressed);
         const over = source && (source.machine ?? null) === (w.machine ?? null) ? w.id : null;
         if (this.pressed !== null && this.over !== over) {
@@ -535,11 +623,35 @@ export default class Spaces extends View {
       .child(div().absolute().right(5).text_color(tone(t, w.status)).child(glyph(w.status))));
   }
 
+  // The header's buttons: sort, new space.
+  tool(id, icon, tip, lit, t) {
+    return div().id(id).size(26).flex_none().flex().items_center().justify_center().rounded(6)
+      .when(lit, el => el.text_color(t.foreground))
+      .hover(s => s.bg(t.hover).text_color(t.foreground)).tooltip(tip)
+      .child(svg(icon).size(14));
+  }
+
+  sortMenu(t) {
+    const label = SORTS.find(([key]) => key === this.sort)[1];
+    return Popover.new("space-sort").anchor("top_right").open(this.sortOpen)
+      .on_open_change((open, cx) => { this.sortOpen = open; cx.notify(); })
+      .trigger(this.tool("space-sort-button", "mods/spaces-powerusers/arrow-up-down.svg", `Sort: ${label}`, this.sort !== "user", t))
+      .content(v_flex().id("space-sort-menu").mt(4).w(170).p(4).gap(1).rounded(8).border_1().border_color(t.border).bg(t.popover).shadow_lg()
+        .text_size(12.5).text_color(t.foreground)
+        .child(div().px(8).pt(3).pb(4).text_size(11).text_color(t.dim).child("Sort spaces by"))
+        .children(SORTS.map(([key, name]) => h_flex().id(`space-sort-${key}`).h(26).px(8).gap(8).items_center().rounded(5).cursor_pointer()
+          .hover(s => s.bg(t.hover))
+          .on_click((_e, cx) => { this.sortBy(key); cx.notify(); })
+          .child(div().flex_1().child(name))
+          .when(this.sort === key, el => el.child(svg("mods/workspace-chrome/check.svg").size(12).flex_none().text_color(t.accent))))));
+  }
+
   render() {
     const t = theme();
     const collapsed = narrow();
     const palette = ["ansi6", "ansi3", "ansi4", "ansi5", "ansi2", "ansi1"];
     const sp = spaces();
+    this.noteUse(sp, Date.now());
     const ids = new Set(sp.map(p => p.id));
     const kept = Object.fromEntries(Object.entries(shared("space.colors") ?? {}).filter(([id]) => ids.has(id)));
     let changed = Object.keys(kept).length !== Object.keys(shared("space.colors") ?? {}).length;
@@ -561,9 +673,9 @@ export default class Spaces extends View {
     return v_flex().size_full().min_h(0).bg(t.chrome).text_size(13)
       .child(h_flex().h(31).pl(16).pr(10).items_center().justify_between().text_size(11.5).text_color(t.dim)
         .when(collapsed, el => el.pl(0).pr(0).justify_center())
-        .when(!collapsed, el => el.child("Spaces"))
-        .child(div().id("space-new").size(26).flex_none().flex().items_center().justify_center().rounded(6).hover(s => s.bg(t.hover).text_color(t.foreground))
-          .on_click(() => run("space.new")).child(svg("mods/workspace-chrome/plus.svg").size(14))))
+        .when(!collapsed, el => el.child(div().flex_1().min_w(0).truncate().child("Spaces"))
+          .child(this.sortMenu(t)))
+        .child(this.tool("space-new", "mods/workspace-chrome/plus.svg", "New space", false, t).on_click(() => run("space.new"))))
       .child(v_flex().flex_1().min_h(0).px(collapsed ? 0 : 8).pb(14).overflow_y_scrollbar().mode("always").track_scroll(this.scroll)
         // A block above (another mod's) growing, or the window resizing, shrinks this list and can push the active space out.
         .on_size_change((_size, cx) => { if (this.activeAt >= 0) { this.scroll.scroll_to_item(this.activeAt); cx.notify(); } })

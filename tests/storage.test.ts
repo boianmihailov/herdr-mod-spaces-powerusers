@@ -1,10 +1,9 @@
 // Saved state the sidebar reads on start: anything broken or from an older shape starts empty.
 import { test, expect } from "bun:test";
-import { readFile } from "node:fs/promises";
+import { modSource } from "./source";
 
 async function harness(values: Record<string, string>) {
-  const source = (await readFile(new URL("../mods/spaces-powerusers/main.js", import.meta.url), "utf8"))
-    .replace(/^import .*;\n/gm, "").replace(/export default class (\w+)/, "class $1").replace(/^export /gm, "");
+  const source = await modSource();
   const data = new Map(Object.entries(values));
   const globals = {
     View: class {}, props: () => ({}), spaces: () => [], ScrollHandle: { new: () => ({}) },
@@ -43,4 +42,16 @@ test("valid saved state is kept and reconnects are ready to retry", async () => 
   expect(view.reconnecting).toEqual({ cloud: { busy: false, removed: true } });
   expect([...view.folded]).toEqual(["cloud"]);
   expect([view.used, view.sort]).toEqual([{ s1: 123 }, "recent"]);
+});
+
+for (const raw of ["{{{not json", "null", "42", "{}"]) {
+  test(`invalid folded groups: ${raw}`, async () => {
+    const { view } = await harness({ "groups.folded": raw });
+    expect([...view.groupsFolded]).toEqual([]);
+  });
+}
+
+test("folded groups are kept", async () => {
+  const { view } = await harness({ "groups.folded": '["g1","other"]' });
+  expect([...view.groupsFolded]).toEqual(["g1", "other"]);
 });

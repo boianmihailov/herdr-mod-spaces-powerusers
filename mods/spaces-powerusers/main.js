@@ -1,17 +1,24 @@
 // spaces-powerusers: Herdr's shipped `spaces` sidebar (herdr-app 0.1.18, Apache-2.0,
 // https://github.com/herdrdev/herdr-app) for people with many spaces.
 // Changed from the original: a sort menu (Your order, Name, Last used) with the
-// last-use record it sorts by, and dragging only while the list is in your order.
+// last-use record it sorts by, and dragging only while the list is in your order;
+// groups of spaces under foldable headers (groups.js), with this mod's own menus
+// and dialogs for them (popups.js), the space menu among them.
 
 // Workspace spaces: stable colored avatars, worktrees under their checkout,
 // grouped by machine when more than one is known. After a space's name, the repo
 // its first terminal is in now, only where unusual: branch, ahead/behind. Agent state lives in the agents list, not here. Click to
 // switch, right-click for its menu, drag to reorder. The header's sort shows the list in your
-// order, by name or by last use.
+// order, by name or by last use. Your groups come first, each under a header
+// that folds, then the spaces in none; the saved order keeps a group's spaces together.
 
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, ScrollHandle, Popover } from "gpui-base";
-import { spaces, machines, panes, run, openOverlay, exec, hc, theme, shared, setShared, watchFolder, window, layout } from "herdr";
+import { spaces, machines, panes, run, openOverlay, exec, hc, theme, shared, setShared, watchFolder, window, layout, props, home } from "herdr";
+import { GROUPS, OTHER, readGroups, assign, forget, byGroup, suggest } from "./groups.js";
+import { MOD, openRole, SpaceMenu, GroupMenu, NameDialog, SuggestDialog } from "./popups.js";
+
+const ROLES = { space: SpaceMenu, group: GroupMenu, name: NameDialog, suggest: SuggestDialog };
 
 function find(node, id) {
   if (node?.id === id) return node;
@@ -46,6 +53,8 @@ const repoName = (common) => {
   const own = base(common);
   return own === ".bare" ? base(common.slice(0, -own.length - 1)) : own.replace(/\.git$/, "");
 };
+// The project folder of that git folder, by the same rules.
+const repoDir = (common) => (common.endsWith("/.git") ? common.slice(0, -5) : base(common) === ".bare" ? common.slice(0, -6) : common);
 // Changes made outside Herdr (an editor's save, a commit in another app): looked
 // for this often, in repos the list shows, while the window is in front.
 const FALLBACK = 60000;
@@ -102,6 +111,13 @@ export function tone(t, status) {
 
 export default class Spaces extends View {
   init(_props, cx) {
+    // This mod opened again as one of the sidebar's popups.
+    const Role = ROLES[props()?.role];
+    if (Role) {
+      this.role = new Role();
+      this.role.init(props(), cx);
+      return;
+    }
     this.git = {}; // where() -> { name, branch, ahead, behind, repo, linked }, null: not a repo
     this.checked = {}; // where() -> when it was last looked at
     this.unsure = new Set(); // where()s git couldn't answer for (a machine away)
@@ -132,6 +148,8 @@ export default class Spaces extends View {
       this.used = JSON.parse(localStorage.getItem("spaces.used") ?? "{}"); // space -> when it was last shown, ms
       if (!this.used || typeof this.used !== "object" || Array.isArray(this.used)) this.used = {};
     } catch { this.used = {}; }
+    try { this.groupsFolded = new Set(JSON.parse(localStorage.getItem("groups.folded") ?? "[]")); } catch { this.groupsFolded = new Set(); }
+    this.groupsOpen = false;
     this.refreshMachines(cx);
     cx.timer.every(15000, cx => this.refreshMachines(cx));
     // Refresh only when the refs could have changed (see `due`).
@@ -331,9 +349,9 @@ export default class Spaces extends View {
     });
   }
 
-  menu(w) {
-    // A popup is as tall as its items; height is only the most.
-    openOverlay({ mod: "menu", kind: "popup", width: 200, height: 260, props: { tab: "space", target: { id: w.id } } });
+  // Herdr's space menu with the space's group added (popups.js).
+  menu(w, g, tree) {
+    openRole("space", { id: w.id, git: g ? (g.linked ? "linked" : "main") : null, nested: Boolean(tree) });
   }
 
   orderingDue(now) {
@@ -341,7 +359,8 @@ export default class Spaces extends View {
       && this.ordering.machines.every(name => machines().some(m => m.name === name && m.layout === "ready"));
   }
 
-  // Spaces in order, each worktree space moved under its main checkout's.
+  // Spaces in order, each worktree space moved under its main checkout's, and
+  // each group's spaces together (byGroup).
   ordered() {
     const sp = spaces(), ps = panes();
     const ready = (w) => this.shown.has(w.id) || where(w, ps) in this.git || Date.now() - (this.born[w.id] ??= Date.now()) > 1500;
@@ -349,16 +368,17 @@ export default class Spaces extends View {
     const list = sp.map((w, i) => ({ w, i, g: this.git[where(w, ps)] ?? null }));
     const mains = new Set(list.filter((r) => r.g && !r.g.linked).map((r) => r.g.repo));
     const nested = (r) => r.g?.linked && mains.has(r.g.repo);
-    const out = [];
+    const nest = [];
     const placed = new Set(); // repos whose worktrees are listed (under the first of its spaces)
     for (const r of list) {
       if (nested(r)) continue;
-      out.push({ ...r, tree: null });
+      nest.push({ ...r, tree: null });
       if (!r.g || r.g.linked || placed.has(r.g.repo)) continue;
       placed.add(r.g.repo);
       const kids = list.filter((k) => nested(k) && k.g.repo === r.g.repo);
-      kids.forEach((k, n) => out.push({ ...k, tree: n === kids.length - 1 ? "└─" : "├─" }));
+      kids.forEach((k, n) => nest.push({ ...k, tree: n === kids.length - 1 ? "└─" : "├─" }));
     }
+    const out = byGroup(nest, this.groupState());
     // Simulate the batch so later indexes include earlier moves. An attempted
     // write can lose a sync conflict: allow the echo to settle before retrying.
     const order = sp.map(w => w.id);
@@ -404,9 +424,18 @@ export default class Spaces extends View {
     return Math.max(this.used[w.id] ?? 0, ...(w.tabs ?? []).map((c) => c.changed_at ?? 0));
   }
 
-  // The rows in the chosen sort, each worktree still under its checkout.
-  // Only the list changes: the saved order isn't touched.
+  // The rows in the chosen sort, within each group, each worktree still under its
+  // checkout. Only the list changes: the saved order isn't touched.
   arranged(rows) {
+    const runs = [];
+    for (const r of rows) {
+      if (runs.length && runs.at(-1)[0].group === r.group) runs.at(-1).push(r);
+      else runs.push([r]);
+    }
+    return runs.flatMap((run) => this.sortRun(run));
+  }
+
+  sortRun(rows) {
     const by = {
       name: (a, b) => byName(a.w.name, b.w.name) || a.i - b.i,
       recent: (a, b) => this.lastUsed(b.w) - this.lastUsed(a.w) || a.i - b.i,
@@ -440,6 +469,7 @@ export default class Spaces extends View {
   // The rows, under a header per machine once one isn't this computer.
   grouped(t, collapsed) {
     const rows = this.arranged(this.ordered());
+    this.lastRows = rows; // what a drop or a suggestion goes by
     const draw = (r) => (collapsed ? this.compact(r, t) : this.row(r, t));
     // Where the active space's row lands among the children this returns: the list scrolls by its direct
     // children, and machine headers, login notes and loading rows count too.
@@ -454,8 +484,9 @@ export default class Spaces extends View {
     const loadingRow = m => h_flex().id(`machine-loading-${m ?? "local"}`).h(28).flex_none().px(collapsed ? 0 : 8).items_center().when(collapsed, el => el.justify_center()).text_size(12).text_color(t.dim).child(collapsed ? "…" : "Loading…");
     if (!remote.length) {
       if (loading(null) && !rows.length) return [loadingRow(null)];
-      this.activeAt = rows.findIndex(r => r.w.active);
-      return rows.map(draw);
+      const { items, active } = this.sectioned(rows, null, draw, t, collapsed);
+      this.activeAt = active;
+      return items;
     }
     const machineNames = [null, ...remote];
     return machineNames.flatMap((m) => {
@@ -512,8 +543,9 @@ export default class Spaces extends View {
             .text_size(11).text_color(t.foreground).bg(t.raised).cursor_pointer().hover(s => s.bg(t.hover))
             .on_click((_e, cx) => { cx.stop_propagation(); cx.write_to_clipboard(login); this.copiedLogin = login; cx.notify(); })
             .child(this.copiedLogin === login ? "Copied" : "Copy")))] : [];
-      const items = [cell(head), ...guidance, ...(folded ? [] : mine.length ? mine.map(draw) : [loading(m) ? loadingRow(m) : cell(empty)])];
-      const first = folded ? -1 : mine.findIndex(r => r.w.active);
+      const section = folded || !mine.length ? null : this.sectioned(mine, m, draw, t, collapsed);
+      const items = [cell(head), ...guidance, ...(folded ? [] : section ? section.items : [loading(m) ? loadingRow(m) : cell(empty)])];
+      const first = section ? section.active : -1;
       if (first >= 0) this.activeAt = before + 1 + guidance.length + first;
       before += items.length;
       return items;
@@ -549,7 +581,7 @@ export default class Spaces extends View {
       .when(g.behind > 0, (el) => el.child(div().flex_none().text_color(t.ansi1).child(`\u2193${g.behind}`)));
   }
 
-  row({ w, i, g, tree }, t) {
+  row({ w, i, g, tree, group }, t) {
     const on = w.active;
     const fromIndex = this.pressed === null ? -1 : spaces().findIndex(s => s.id === this.pressed);
     const colors = shared("space.colors") ?? {};
@@ -590,12 +622,13 @@ export default class Spaces extends View {
         this.pressed = null;
         this.over = null;
         if (from !== null && over === w.id && from !== w.id) {
+          this.dropInto(from, group);
           const index = spaces().findIndex(s => s.id === w.id);
           if (index !== -1) run("space.move", { id: from, index: index + 1 });
         } else if (from === w.id) run("space.select", { id: w.id });
         cx.notify();
       })
-      .on_mouse_down("right", () => this.menu(w))
+      .on_mouse_down("right", () => this.menu(w, g, tree))
       .child(
         h_flex()
           .gap(9)
@@ -635,7 +668,7 @@ export default class Spaces extends View {
     const label = SORTS.find(([key]) => key === this.sort)[1];
     return Popover.new("space-sort").anchor("top_right").open(this.sortOpen)
       .on_open_change((open, cx) => { this.sortOpen = open; cx.notify(); })
-      .trigger(this.tool("space-sort-button", "mods/spaces-powerusers/arrow-up-down.svg", `Sort: ${label}`, this.sort !== "user", t))
+      .trigger(this.tool("space-sort-button", `mods/${MOD}/arrow-up-down.svg`, `Sort: ${label}`, this.sort !== "user", t))
       .content(v_flex().id("space-sort-menu").mt(4).w(170).p(4).gap(1).rounded(8).border_1().border_color(t.border).bg(t.popover).shadow_lg()
         .text_size(12.5).text_color(t.foreground)
         .child(div().px(8).pt(3).pb(4).text_size(11).text_color(t.dim).child("Sort spaces by"))
@@ -646,12 +679,153 @@ export default class Spaces extends View {
           .when(this.sort === key, el => el.child(svg("mods/workspace-chrome/check.svg").size(12).flex_none().text_color(t.accent))))));
   }
 
-  render() {
+  // ---- Groups (what they are: groups.js; their menus and dialogs: popups.js)
+
+  groupState() {
+    return readGroups(shared(GROUPS));
+  }
+
+  setGroups(state) {
+    setShared(GROUPS, state);
+  }
+
+  // A closed space leaves its group (see forget()).
+  forgetClosed(sp) {
+    this.seen ??= new Set();
+    const ready = new Set(machines().filter((m) => m.layout === "ready").map((m) => m.name ?? ""));
+    const state = this.groupState();
+    const kept = forget(state, this.seen, sp, ready);
+    for (const s of sp) this.seen.add(s.id);
+    if (kept !== state) this.setGroups(kept);
+  }
+
+  // A space dropped among a group's spaces, or on its header, joins it (null: none).
+  // A worktree under its checkout goes with the checkout instead.
+  dropInto(id, group) {
+    const source = this.lastRows?.find((r) => r.w.id === id);
+    if (!source || source.tree || (source.group ?? null) === (group ?? null)) return;
+    this.setGroups(assign(this.groupState(), [id], group ?? null));
+  }
+
+  foldGroup(key) {
+    this.groupsFolded ??= new Set();
+    if (this.groupsFolded.has(key)) this.groupsFolded.delete(key);
+    else this.groupsFolded.add(key);
+    localStorage.setItem("groups.folded", JSON.stringify([...this.groupsFolded]));
+  }
+
+  // One machine's rows under their groups' headers: the groups in their order, then
+  // "Other" for spaces in none. A folded group still shows its active space. Without
+  // groups (or, on another machine, with none of its spaces in one), the rows as
+  // Herdr draws them. `active`: the active row's place in `items`.
+  sectioned(rows, m, draw, t, collapsed) {
+    const state = this.groupState();
+    if (!state.groups.length || (m !== null && !rows.some((r) => r.group))) return { items: rows.map(draw), active: rows.findIndex((r) => r.w.active) };
+    const folded = this.groupsFolded ?? new Set();
+    const items = [];
+    let active = -1;
+    for (const g of [...state.groups, null]) {
+      const mine = rows.filter((r) => (r.group ?? null) === (g?.id ?? null));
+      // An empty group shows once, on this computer, so there's a header to drop on.
+      if (!mine.length && (!g || m !== null)) continue;
+      const shut = folded.has(g?.id ?? OTHER);
+      items.push(this.groupHead(g, mine, m, shut, items.length === 0, t, collapsed));
+      for (const r of shut ? mine.filter((r) => r.w.active) : mine) {
+        if (r.w.active) active = items.length;
+        items.push(draw(r));
+      }
+      if (!mine.length && !collapsed) items.push(div().id(`group-empty-${g.id}`).h(26).flex_none().pl(28).flex().items_center()
+        .text_size(11.5).text_color(t.dim).child("Right-click a space to add it"));
+    }
+    return { items, active };
+  }
+
+  // A group's header: click folds it, right-click for its menu, drop a space on it
+  // to move the space in. Folded, it shows a ● when an agent in it is blocked or done.
+  groupHead(g, rows, m, shut, first, t, collapsed) {
+    const key = g?.id ?? OTHER;
+    const name = g?.name ?? "Other";
+    const target = `group:${m ?? ""}:${key}`;
+    const calls = rows.some((r) => r.w.status === "blocked") ? "blocked" : rows.some((r) => r.w.status === "done") ? "done" : null;
+    const head = h_flex().id(`group-${m ?? "local"}-${key}`).flex_none().items_center().cursor_pointer()
+      .hover((s) => s.bg(t.hover))
+      .when(this.pressed !== null && this.over === target, (el) => el.border_1().border_color(t.accent))
+      .on_click((_e, cx) => { this.foldGroup(key); cx.notify(); })
+      .on_mouse_down("right", () => { if (g) openRole("group", { group: g.id }); })
+      .on_mouse_move((_e, cx) => {
+        if (!this.canDrag() || this.pressed === null) return;
+        const source = spaces().find((s) => s.id === this.pressed);
+        const over = source && (source.machine ?? null) === m ? target : null;
+        if (this.over !== over) {
+          this.over = over;
+          cx.notify();
+        }
+      })
+      .on_mouse_up("left", (_e, cx) => {
+        if (this.pressed === null || this.over !== target) return;
+        this.dropInto(this.pressed, g?.id ?? null);
+        this.pressed = null;
+        this.over = null;
+        cx.notify();
+      });
+    const alert = shut && Boolean(calls);
+    if (collapsed) {
+      return railCell(head.relative().w(RAIL_CELL).h(18).mt(first ? 2 : 6).rounded(5).justify_center()
+        .text_size(9.5).font_semibold().text_color(t.dim)
+        .tooltip(`${name} · ${rows.length} space${rows.length === 1 ? "" : "s"}${shut ? " · folded" : ""}`)
+        .child([...name].slice(0, 3).join(""))
+        .when(alert, (el) => el.child(div().absolute().right(0).top(-3).text_size(8).text_color(tone(t, calls)).child("●"))));
+    }
+    return head.h(26).mt(first ? 0 : 6).px(8).gap(6).rounded(6).text_size(11.5).text_color(t.dim)
+      .child(svg(`mods/workspace-chrome/chevron-${shut ? "right" : "down"}.svg`).size(11).flex_none())
+      .child(div().flex_1().min_w(0).truncate().font_semibold().text_color(t.muted).child(name))
+      .when(alert, (el) => el.child(div().flex_none().text_color(tone(t, calls)).child("●")))
+      .child(div().flex_none().child(String(rows.length)));
+  }
+
+  // What a suggestion goes by: each listed space's project folder, its repo's when in git.
+  proposals() {
+    const ps = panes();
+    const projects = (this.lastRows ?? []).filter((r) => !r.tree).map(({ w, g }) => ({
+      id: w.id, name: w.name, machine: w.machine ?? null, dir: g ? repoDir(JSON.parse(g.repo)[1]) : place(w, ps),
+    }));
+    return suggest(projects, this.groupState(), home());
+  }
+
+  // The header's Groups menu.
+  groupsMenu(t) {
+    const state = this.groupState();
+    const keys = [...state.groups.map((g) => g.id), OTHER];
+    const item = (id, icon, label, act) => h_flex().id(`space-groups-${id}`).h(26).px(8).gap(8).items_center().rounded(5).cursor_pointer()
+      .hover((s) => s.bg(t.hover))
+      .on_click((_e, cx) => { this.groupsOpen = false; act(); cx.notify(); })
+      .child(svg(icon.includes("/") ? icon : `mods/workspace-chrome/${icon}.svg`).size(13).flex_none().text_color(t.muted))
+      .child(div().flex_1().child(label));
+    const setAll = (fold) => () => {
+      this.groupsFolded = new Set(fold ? keys : []);
+      localStorage.setItem("groups.folded", JSON.stringify([...this.groupsFolded]));
+    };
+    return Popover.new("space-groups").anchor("top_right").open(this.groupsOpen)
+      .on_open_change((open, cx) => { this.groupsOpen = open; cx.notify(); })
+      .trigger(this.tool("space-groups-button", "mods/workspace-chrome/layers.svg", "Groups", false, t))
+      .content(v_flex().id("space-groups-menu").mt(4).w(200).p(4).gap(1).rounded(8).border_1().border_color(t.border).bg(t.popover).shadow_lg()
+        .text_size(12.5).text_color(t.foreground)
+        .child(div().px(8).pt(3).pb(4).text_size(11).text_color(t.dim).child("Groups"))
+        .child(item("new", "folder-plus", "New group…", () => openRole("name")))
+        .child(item("suggest", "folder", "Suggest from folders…", () => openRole("suggest", { proposals: this.proposals() })))
+        .when(state.groups.length > 0, (el) => el
+          .child(item("fold", "chevron-right", "Fold all", setAll(true)))
+          .child(item("unfold", "chevron-down", "Unfold all", setAll(false)))));
+  }
+
+  render(cx) {
+    if (this.role) return this.role.render(cx);
     const t = theme();
     const collapsed = narrow();
     const palette = ["ansi6", "ansi3", "ansi4", "ansi5", "ansi2", "ansi1"];
     const sp = spaces();
     this.noteUse(sp, Date.now());
+    this.forgetClosed(sp);
     const ids = new Set(sp.map(p => p.id));
     const kept = Object.fromEntries(Object.entries(shared("space.colors") ?? {}).filter(([id]) => ids.has(id)));
     let changed = Object.keys(kept).length !== Object.keys(shared("space.colors") ?? {}).length;
@@ -674,6 +848,7 @@ export default class Spaces extends View {
       .child(h_flex().h(31).pl(16).pr(10).items_center().justify_between().text_size(11.5).text_color(t.dim)
         .when(collapsed, el => el.pl(0).pr(0).justify_center())
         .when(!collapsed, el => el.child(div().flex_1().min_w(0).truncate().child("Spaces"))
+          .child(this.groupsMenu(t))
           .child(this.sortMenu(t)))
         .child(this.tool("space-new", "mods/workspace-chrome/plus.svg", "New space", false, t).on_click(() => run("space.new"))))
       .child(v_flex().flex_1().min_h(0).px(collapsed ? 0 : 8).pb(14).overflow_y_scrollbar().mode("always").track_scroll(this.scroll)

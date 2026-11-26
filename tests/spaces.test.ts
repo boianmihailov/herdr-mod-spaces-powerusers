@@ -3,8 +3,8 @@ import { readFile } from "node:fs/promises";
 import { mkdtempSync, mkdirSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-const source = (await readFile(new URL("../mods/spaces-powerusers/main.js", import.meta.url), "utf8"))
-  .replace(/^import .*;\n/gm, "").replace("export default class Spaces", "class Spaces").replace(/^export /gm, "");
+import { modSource } from "./source";
+const source = await modSource();
 
 type Space = { id: string; name: string; folder: string; machine?: string | null; active?: boolean };
 function harness(replies: unknown[] = [], storage = new Map<string, string>(), snapshot: Space[] = [], execGit?: (...args: any[]) => Promise<unknown>, watch?: (repo: string) => Promise<string[]>) {
@@ -13,7 +13,9 @@ function harness(replies: unknown[] = [], storage = new Map<string, string>(), s
   const availability = [{ name: null as string | null, layout: "ready" }];
   const moves: { id: string; index: number }[] = [];
   const handlers: Record<string, (...args: any[]) => void> = {};
-  const env = { layout: null as unknown };
+  const env = { layout: null as unknown, shared: {} as Record<string, unknown>, props: null as unknown };
+  const overlays: unknown[] = [];
+  const closed: unknown[] = [];
   // The list's scroll position: the requests the view makes are what the sidebar would scroll by.
   const ScrollHandle = { new: () => ({ calls: [] as number[], scroll_to_item(index: number) { this.calls.push(index); } }) };
   const theme = () => new Proxy({}, { get: () => "#000000" });
@@ -26,24 +28,36 @@ function harness(replies: unknown[] = [], storage = new Map<string, string>(), s
     if (method === "child" && typeof args[0] === "string") labels.push(args[0]);
     return element;
   } });
-  const Spaces = new Function("View", "hc", "localStorage", "spaces", "panes", "run", "v_flex", "h_flex", "div", "svg", "shared", "machines", "exec", "window", "watchFolder", "ScrollHandle", "theme", "layout", "setShared", "Popover", `${source}; return Spaces;`)(
-    class {},
-    async (args: string[]) => {
+  const globals = {
+    View: class {},
+    hc: async (args: string[]) => {
       calls.push(args);
       const reply = replies.shift();
       if (reply instanceof Error) throw reply;
       return reply ?? { code: 0, stdout: "{}", stderr: "" };
     },
-    { setItem(key: string, value: string) { storage.set(key, value); }, getItem(key: string) { return storage.get(key) ?? null; } },
-    () => snapshot, () => [],
-    (name: string, args: { id: string; index: number }) => {
+    localStorage: { setItem(key: string, value: string) { storage.set(key, value); }, getItem(key: string) { return storage.get(key) ?? null; } },
+    spaces: () => snapshot, panes: () => [],
+    run: (name: string, args: { id: string; index: number }) => {
       expect(name).toBe("space.move");
       moves.push(args);
     },
-    ...Array(4).fill(() => element), () => null, () => availability, execGit, () => ({ active: true }), watch,
-    ScrollHandle, theme, () => env.layout, () => {},
-    { new: () => element },
-  );
+    v_flex: () => element, h_flex: () => element, div: () => element, svg: () => element,
+    // Shared state, as every mod sees it (the groups live here).
+    shared: (key: string) => env.shared[key] ?? null,
+    setShared: (key: string, value: unknown) => { env.shared[key] = value; },
+    machines: () => availability, exec: execGit, window: () => ({ active: true }), watchFolder: watch,
+    ScrollHandle, theme, layout: () => env.layout,
+    Popover: { new: () => element },
+    props: () => env.props, home: () => "/home/me",
+    openOverlay: (spec: unknown) => { overlays.push(spec); },
+    closeOverlay: (id: unknown) => { closed.push(id); },
+    keys: () => [],
+    InputState: { new: ({ value }: { value: string }) => ({ value: () => value, set_selected_range() {}, on() {}, focus() {} }) },
+    Input: { new: () => element },
+  };
+  const mod = new Function(...Object.keys(globals), `${source}; return { Spaces, SpaceMenu, GroupMenu, NameDialog, SuggestDialog };`)(...Object.values(globals));
+  const Spaces = mod.Spaces;
   const view = new Spaces();
   // What init sets up for the header's sort.
   Object.assign(view, { sort: "user", sortOpen: false, used: {} });
@@ -51,7 +65,7 @@ function harness(replies: unknown[] = [], storage = new Map<string, string>(), s
   view.folded = new Set(["cloud"]);
   view.refreshMachines = () => {};
   const cx = { timer: { every() {} }, notify() {}, spawn(fn: (cx: unknown) => Promise<unknown>) { tasks.push(fn(cx)); } };
-  return { view, calls, tasks, cx, storage, moves, handlers, snapshot, availability, env, tracked, labels };
+  return { view, calls, tasks, cx, storage, moves, handlers, snapshot, availability, env, tracked, labels, overlays, closed, mod };
 }
 
 test("git grouping reads refs for normal, detached, unborn and bare worktrees", async () => {
@@ -672,4 +686,209 @@ test("dragging reorders only while the list shows the saved order", () => {
   h.view.sort = "user";
   drag();
   expect(h.moves).toEqual([{ id: "a", index: 2 }]);
+});
+
+// ---- Groups
+
+const G = "spaces-powerusers.groups";
+const groupsOf = (h: { env: { shared: Record<string, any> } }) => h.env.shared[G];
+const popupCx = { focus_handle: () => ({ focus() {} }), timer: { after() {} } };
+
+test("the saved order keeps a group's spaces together, groups first, a worktree with its checkout", () => {
+  const h = orderedHarness(["a", "main", "b", "topic", "c"]);
+  h.git("main", "repo", false);
+  h.git("topic", "repo", true);
+  h.env.shared[G] = { groups: [{ id: "g1", name: "Acme" }], of: { c: "g1", main: "g1", topic: "g2" } };
+  expect(h.rows().map((r: any) => [r.w.id, r.group])).toEqual([["main", "g1"], ["topic", "g1"], ["c", "g1"], ["a", null], ["b", null]]);
+  h.flush();
+  expect(h.order()).toEqual(["main", "topic", "c", "a", "b"]);
+  h.rows();
+  expect(h.moves).toEqual([]);
+});
+
+test("a sort applies within each group, and the groups keep their order", () => {
+  const h = orderedHarness(["zeta", "alpha", "omega", "beta"]);
+  h.env.shared[G] = { groups: [{ id: "g1", name: "Z" }], of: { zeta: "g1", omega: "g1" } };
+  h.view.sort = "name";
+  expect(h.view.arranged(h.rows()).map((r: any) => r.w.id)).toEqual(["omega", "zeta", "alpha", "beta"]);
+});
+
+test("dropping a space among another group's spaces moves it into that group; a worktree stays with its checkout", () => {
+  const h = orderedHarness(["a", "b", "c"]);
+  h.env.shared[G] = { groups: [{ id: "g1", name: "Acme" }], of: { a: "g1" } };
+  const rows = h.view.lastRows = h.view.arranged(h.rows());
+  h.view.pressed = "c";
+  h.view.over = "a";
+  h.view.row(rows.find((r: any) => r.w.id === "a"), {});
+  h.handlers.on_mouse_up({}, h.cx);
+  expect(groupsOf(h).of).toEqual({ a: "g1", c: "g1" });
+  expect(h.moves).toEqual([{ id: "c", index: 1 }]);
+
+  const w = orderedHarness(["main", "topic", "x"]);
+  w.git("main", "repo", false);
+  w.git("topic", "repo", true);
+  w.env.shared[G] = { groups: [{ id: "g1", name: "Acme" }], of: { x: "g1" } };
+  const wrows = w.view.lastRows = w.view.arranged(w.rows());
+  w.flush();
+  w.view.pressed = "topic";
+  w.view.over = "x";
+  w.view.row(wrows.find((r: any) => r.w.id === "x"), {});
+  w.handlers.on_mouse_up({}, w.cx);
+  expect(groupsOf(w).of).toEqual({ x: "g1" });
+});
+
+test("a space dropped on a group's header joins it, only while the list shows your order; right-click opens the group's menu", () => {
+  const h = orderedHarness(["a", "b"]);
+  h.env.shared[G] = { groups: [{ id: "g1", name: "Acme" }], of: { a: "g1" } };
+  h.view.lastRows = h.view.arranged(h.rows());
+  const drop = () => {
+    h.view.groupHead({ id: "g1", name: "Acme" }, [], null, false, true, {}, false);
+    h.handlers.on_mouse_move({}, h.cx);
+    h.handlers.on_mouse_up({}, h.cx);
+  };
+  h.view.pressed = "b";
+  h.view.over = "b";
+  h.view.sort = "name";
+  drop();
+  expect(groupsOf(h).of).toEqual({ a: "g1" });
+  h.view.sort = "user";
+  drop();
+  expect(groupsOf(h).of).toEqual({ a: "g1", b: "g1" });
+  expect([h.view.pressed, h.view.over, h.moves]).toEqual([null, null, []]);
+  h.handlers.on_mouse_down({}, h.cx);
+  expect(h.overlays).toEqual([{ mod: "spaces-powerusers", kind: "popup", width: 200, height: 174, props: { role: "group", group: "g1" } }]);
+});
+
+test("headers name each group and Other; a folded group keeps only its active space, and the reveal counts headers", () => {
+  const h = withHandle(scrollHarness(spaceList(["a", "b", "c", "d"], "d")));
+  h.env.shared[G] = { groups: [{ id: "g1", name: "Acme" }, { id: "g2", name: "Empty" }], of: { a: "g1", b: "g1" } };
+  h.view.render();
+  // children: Acme, a, b, Empty, its note, Other, c, d
+  expect(h.view.scroll.calls).toEqual([7]);
+  expect(h.labels).toEqual(expect.arrayContaining(["Acme", "Empty", "Right-click a space to add it", "Other"]));
+  h.view.foldGroup("g1");
+  h.view.render();
+  expect(h.view.scroll.calls).toEqual([7, 5]);
+  h.snapshot.forEach((s) => { s.active = s.id === "b"; });
+  h.view.render();
+  // Acme (folded) still shows b
+  expect(h.view.scroll.calls).toEqual([7, 5, 1]);
+  expect(JSON.parse(h.storage.get("groups.folded")!)).toEqual(["g1"]);
+});
+
+test("without groups, and on another machine with none of its spaces in one, the list is Herdr's", () => {
+  const h = withHandle(scrollHarness(spaceList(["a", "b", "r1", "r2"], "r2", ["r1", "r2"])));
+  h.view.render();
+  expect(h.view.scroll.calls).toEqual([5]);
+  h.env.shared[G] = { groups: [{ id: "g1", name: "Acme" }], of: { a: "g1" } };
+  h.view.render();
+  // this computer, Acme, a, Other, b, cloud, r1, r2
+  expect(h.view.scroll.calls).toEqual([5, 7]);
+});
+
+test("a closed space leaves its group; one never seen open here keeps it", () => {
+  const h = withHandle(scrollHarness(spaceList(["a", "b"], "a")));
+  h.env.shared[G] = { groups: [{ id: "g1", name: "Acme" }], of: { b: "g1", gone: "g1" } };
+  h.view.render();
+  expect(groupsOf(h).of).toEqual({ b: "g1", gone: "g1" });
+  h.snapshot.splice(1, 1);
+  h.view.render();
+  expect(groupsOf(h).of).toEqual({ gone: "g1" });
+});
+
+test("the space menu offers the other groups, leaving its own and a new one; a worktree under its checkout has none", () => {
+  const h = harness([], new Map(), [{ id: "a", name: "api", folder: "/a" }]);
+  h.env.shared[G] = { groups: [{ id: "g1", name: "Acme" }, { id: "g2", name: "Globex" }], of: { a: "g1" } };
+  const menu = (p: object) => {
+    h.env.props = p;
+    const m = new h.mod.SpaceMenu();
+    m.init(p, popupCx);
+    return m.items();
+  };
+  const items = menu({ role: "space", id: "a", git: "main", nested: false });
+  expect(items.map((i: any) => i.label)).toEqual(["Rename", "New worktree", "Open worktree", "Move to Globex", "Remove from Acme", "New group…", "Close"]);
+  items.find((i: any) => i.label === "Move to Globex").act();
+  expect(groupsOf(h).of).toEqual({ a: "g2" });
+  items.find((i: any) => i.label === "New group…").act();
+  expect(h.overlays.at(-1)).toMatchObject({ mod: "spaces-powerusers", kind: "dialog", props: { role: "name", space: "a" } });
+  expect(menu({ role: "space", id: "a", git: "linked", nested: true }).map((i: any) => i.label))
+    .toEqual(["Rename", "New worktree", "Open worktree", "Remove worktree", "Close"]);
+  // Opening it from the sidebar says what the menu needs to know.
+  h.view.menu({ id: "a" }, { linked: true }, "└─");
+  expect(h.overlays.at(-1)).toMatchObject({ kind: "popup", props: { role: "space", id: "a", git: "linked", nested: true } });
+});
+
+test("the group menu moves a group up and down and deletes it, its spaces staying in none", () => {
+  const h = harness();
+  h.env.shared[G] = { groups: [{ id: "g1", name: "Acme" }, { id: "g2", name: "Globex" }], of: { a: "g1", b: "g2" } };
+  const menu = (group: string) => {
+    h.env.props = { role: "group", group };
+    const m = new h.mod.GroupMenu();
+    m.init(h.env.props, popupCx);
+    return m.items();
+  };
+  const pick = (items: any[], label: string) => items.find((i) => i.label === label).act();
+  expect(menu("g1").map((i: any) => i.label)).toEqual(["Rename…", "Move down", "New group…", "Delete group"]);
+  pick(menu("g1"), "Move down");
+  expect(groupsOf(h).groups.map((g: any) => g.id)).toEqual(["g2", "g1"]);
+  expect(menu("g1").map((i: any) => i.label)).toEqual(["Rename…", "Move up", "New group…", "Delete group"]);
+  pick(menu("g1"), "Delete group");
+  expect(groupsOf(h)).toEqual({ groups: [{ id: "g2", name: "Globex" }], of: { b: "g2" } });
+  expect(menu("g1").map((i: any) => i.label)).toEqual(["New group…"]);
+});
+
+test("naming a group: no empty or taken names, a new one takes the space it came from, a rename keeps its spaces", () => {
+  const h = harness([], new Map(), [{ id: "b", name: "billing", folder: "/b" }]);
+  h.env.shared[G] = { groups: [{ id: "g1", name: "Acme" }, { id: "g2", name: "Globex" }], of: { a: "g1" } };
+  const dialog = (p: object) => {
+    h.env.props = p;
+    const d = new h.mod.NameDialog();
+    d.init(p, popupCx);
+    return d;
+  };
+  const d = dialog({ role: "name", space: "b", overlay: "o1" });
+  expect([d.text, d.problem()]).toEqual(["", ""]);
+  d.text = " acme ";
+  expect(d.problem()).toBe("There's a group named Acme already.");
+  d.submit();
+  expect(groupsOf(h).groups).toHaveLength(2);
+  d.text = "Hooli  Labs";
+  d.submit();
+  expect(groupsOf(h)).toEqual({ groups: [{ id: "g1", name: "Acme" }, { id: "g2", name: "Globex" }, { id: "g3", name: "Hooli Labs" }], of: { a: "g1", b: "g3" } });
+  expect(h.closed).toEqual(["o1"]);
+  const r = dialog({ role: "name", group: "g1", overlay: "o2" });
+  expect([r.text, r.problem()]).toEqual(["Acme", null]);
+  r.text = "Acme clients";
+  r.submit();
+  expect(groupsOf(h).groups[0]).toEqual({ id: "g1", name: "Acme clients" });
+  expect(groupsOf(h).of.a).toBe("g1");
+});
+
+test("suggested groups: single-space folders start unticked, a matching group is reused, a space grouped meanwhile stays", () => {
+  const h = harness();
+  h.env.shared[G] = { groups: [{ id: "g1", name: "Acme" }], of: { c: "g1" } };
+  const p = { role: "suggest", overlay: "o3", proposals: [
+    { name: "Initech", folder: "/home/me/Initech", machine: null, spaces: [{ id: "a", name: "A" }, { id: "b", name: "B" }, { id: "x", name: "X" }] },
+    { name: "acme", folder: "/home/me/code/acme", machine: null, spaces: [{ id: "c", name: "C" }, { id: "d", name: "D" }] },
+    { name: "umbrella", folder: "/home/me/code/umbrella", machine: null, spaces: [{ id: "e", name: "E" }] },
+  ] };
+  h.env.props = p;
+  const s = new h.mod.SuggestDialog();
+  s.init(p, popupCx);
+  expect([...s.off]).toEqual(["e"]);
+  s.toggle(["x"], false);
+  s.create();
+  expect(groupsOf(h)).toEqual({ groups: [{ id: "g1", name: "Acme" }, { id: "g2", name: "Initech" }], of: { c: "g1", d: "g1", a: "g2", b: "g2" } });
+  expect(h.closed).toEqual(["o3"]);
+});
+
+test("the sidebar proposes by each space's project folder: its repo's, else its own; worktrees under a checkout aren't listed", () => {
+  const h = orderedHarness(["web", "wt", "docs", "loose", "home"]);
+  const folders: Record<string, string> = { web: "/home/me/Clients/web/src", wt: "/home/me/elsewhere/wt", docs: "/home/me/Clients/docs", loose: "/home/me/Other/loose", home: "/home/me" };
+  for (const s of h.snapshot) s.folder = folders[s.id];
+  const repo = JSON.stringify([null, "/home/me/Clients/web/.git"]);
+  h.view.git[JSON.stringify([null, folders.web])] = { repo, linked: false };
+  h.view.git[JSON.stringify([null, folders.wt])] = { repo, linked: true };
+  h.view.lastRows = h.view.arranged(h.rows());
+  expect(h.view.proposals().map((g: any) => [g.name, g.spaces.map((s: any) => s.id)])).toEqual([["Clients", ["web", "docs"]], ["Other", ["loose"]]]);
 });

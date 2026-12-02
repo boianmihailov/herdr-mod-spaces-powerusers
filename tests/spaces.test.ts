@@ -49,7 +49,7 @@ function harness(replies: unknown[] = [], storage = new Map<string, string>(), s
     machines: () => availability, exec: execGit, window: () => ({ active: true }), watchFolder: watch,
     ScrollHandle, theme, layout: () => env.layout,
     Popover: { new: () => element },
-    props: () => env.props, home: () => "/home/me", terminals: () => env.terminals,
+    props: () => env.props, home: () => "/home/me", terminals: () => env.terminals, agents: () => [],
     openOverlay: (spec: unknown) => { overlays.push(spec); },
     closeOverlay: (id: unknown) => { closed.push(id); },
     keys: () => [],
@@ -617,6 +617,8 @@ test("a space with an agent the nap mod put to sleep gets a 💤, on its row and
     ({ address, state, labels: { "herdr.space": space, ...(nap ? { "nap.session": "0b1c2d3e-4f50-4617-8293-a4b5c6d7e8f9" } : {}) } });
   const map = asleepIn([term("t1", "a"), term("t2", "a"), term("t3", "b", false), term("t4", "c", true, "finished"), term("cloud/t1", "r1"), { address: "t9", state: "live" }]);
   expect([...map]).toEqual([["a", 2], ["cloud/r1", 1]]);
+  // Woken: Claude Code is back and reports again, its labels not gone yet.
+  expect([...asleepIn([term("t1", "a"), term("t2", "a")], [{ address: "t2" }])]).toEqual([["a", 1]]);
 
   const h = harness();
   const t = new Proxy({}, { get: () => "#000000" });

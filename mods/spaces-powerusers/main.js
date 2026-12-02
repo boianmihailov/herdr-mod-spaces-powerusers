@@ -16,7 +16,7 @@
 
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, ScrollHandle, Popover } from "gpui-base";
-import { spaces, machines, panes, terminals, run, openOverlay, exec, hc, theme, shared, setShared, watchFolder, window, layout, props, home } from "herdr";
+import { spaces, machines, panes, terminals, agents, run, openOverlay, exec, hc, theme, shared, setShared, watchFolder, window, layout, props, home } from "herdr";
 import { GROUPS, OTHER, readGroups, assign, forget, byGroup, suggest } from "./groups.js";
 import { MOD, openRole, SpaceMenu, GroupMenu, NameDialog, SuggestDialog } from "./popups.js";
 
@@ -114,11 +114,13 @@ export function tone(t, status) {
 // Spaces with an agent asleep, and how many: the agent-nap mod (github.com/boianmihailov/
 // herdr-mod-agent-nap) labels a sleeper's terminal nap.session. Labels name the space as its
 // machine does, so another machine's space gets that machine's prefix, as in spaces().
-export function asleepIn(list) {
+// A woken one is an agent again before its labels go: `awake` (agents()) leaves it out.
+export function asleepIn(list, awake = []) {
   const out = new Map();
+  const woken = new Set(awake.map((a) => a.address));
   for (const t of list) {
     const space = t.labels?.["herdr.space"];
-    if (t.state !== "live" || !space || !t.labels?.["nap.session"]) continue;
+    if (t.state !== "live" || !space || !t.labels?.["nap.session"] || woken.has(t.address)) continue;
     const at = String(t.address).lastIndexOf("/");
     const id = at < 0 ? space : `${t.address.slice(0, at)}/${space}`;
     out.set(id, (out.get(id) ?? 0) + 1);
@@ -861,7 +863,7 @@ export default class Spaces extends View {
       changed = true;
     }
     if (changed) setShared("space.colors", kept);
-    this.asleep = asleepIn(terminals());
+    this.asleep = asleepIn(terminals(), agents());
     const list = this.grouped(t, collapsed);
     // Bring the active space into view when it, or its place in the list, changes; a row already in view stays put.
     const active = sp.find(p => p.active)?.id;

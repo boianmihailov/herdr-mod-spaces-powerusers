@@ -14,6 +14,8 @@ A [Herdr](https://herdr.dev) mod: the Spaces sidebar for people with many spaces
 
 ![Spaces for power users](preview.png)
 
+![A 💤 on the spaces with an agent asleep, and on the folded Initech group that holds one](asleep.png)
+
 ## Add it
 
 Ask your agent in Herdr: *"Add the Herdr mod from https://github.com/boianmihailov/herdr-mod-spaces-powerusers"*. Or by hand:

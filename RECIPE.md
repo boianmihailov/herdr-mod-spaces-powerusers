@@ -31,18 +31,21 @@ The sidebar block Herdr ships (the `spaces` mod of herdr-app 0.1.18), with these
   parts and 6 px corners. It shows an 11 px chevron (down when open, right when folded),
   the name in 11.5 px semibold `muted`, and the number of its spaces in `dim` at the right.
   Folded, a ● in the theme's `blocked` or `done` color comes before the number when an
-  agent in the group is blocked or done. It takes the `hover` background under the
+  agent in the group is blocked or done, and a 10 px 💤 before that when an agent in it is
+  asleep (see **Sleeping agents**). It takes the `hover` background under the
   pointer and a 1 px `accent` border while a dragged space is over it.
 - **Empty group**: its header, then a 26 px note, "Right-click a space to add it", in
   11.5 px `dim`, indented 28 px.
 - **Rows** as Herdr draws them: 30 px tall (28 px for a worktree), an 18 px colored avatar
   with the name's first letter or leading emoji, the name, and the repo, branch and
   ahead/behind only where unusual. A worktree sits indented under its checkout with a
-  branch icon.
+  branch icon. A space with an agent asleep ends its row with an 11 px 💤 whose tooltip
+  is "An agent is asleep here" (or "N agents are asleep here").
 - **Narrow rail** (sidebar under 160 px): Herdr's numbered cells. Each group starts with
   a 32 × 18 px cell holding the first three characters of its name in 9.5 px semibold
   `dim`. Its tooltip is "Name · N spaces", plus " · folded" when folded. A folded group's
-  cell shows an 8 px ● in its top right corner when an agent there is blocked or done.
+  cell shows an 8 px ● in its top right corner when an agent there is blocked or done,
+  otherwise a 7 px 💤 when one is asleep.
   The rail has no buttons; the groups and the sort chosen in the wide sidebar apply.
 
 ### Popups
@@ -112,8 +115,12 @@ buttons: Cancel (`raised`) and the main one (`solid`, dimmed while it can't be u
 - **Agent statuses** are not on the wide rows (the agents list has them). In the rail, a
   space's cell shows a ● in `blocked` or `done` when its most urgent agent is blocked or
   finished. Otherwise it shows a · in the `working` or `idle` color, or in `unknown`
-  with no agent. A folded group shows the ● on its header (see above). Under Last used,
+  with no agent, or an 8 px 💤 when an agent there is asleep. A folded group shows the ● on its header (see above). Under Last used,
   any change of an agent's state moves its space up.
+- **Sleeping agents**: an agent is asleep when its terminal is live and carries the
+  label `nap.session`, as the [agent-nap](https://github.com/boianmihailov/herdr-mod-agent-nap)
+  mod leaves it; its `herdr.space` label says which space (with the machine's prefix for
+  another machine's terminal). Without that mod nothing here changes.
 - Everything else (click to open, + for a new space, machine headers that fold,
   reconnect and login notes) is Herdr's sidebar, unchanged.
 

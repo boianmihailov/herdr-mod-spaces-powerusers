@@ -8,6 +8,9 @@ A [Herdr](https://herdr.dev) mod: the Spaces sidebar for people with many spaces
   order, so alt+number walks the list as you see it.
 - **Sort**: your order, by name, or by last use, within each group. Sorting only
   changes the view.
+- **💤** on a space whose agent is asleep, with
+  [agent-nap](https://github.com/boianmihailov/herdr-mod-agent-nap), and on a folded
+  group that holds one.
 
 ![Spaces for power users](preview.png)
 

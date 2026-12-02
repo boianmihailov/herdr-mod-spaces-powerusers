@@ -13,7 +13,7 @@ function harness(replies: unknown[] = [], storage = new Map<string, string>(), s
   const availability = [{ name: null as string | null, layout: "ready" }];
   const moves: { id: string; index: number }[] = [];
   const handlers: Record<string, (...args: any[]) => void> = {};
-  const env = { layout: null as unknown, shared: {} as Record<string, unknown>, props: null as unknown };
+  const env = { layout: null as unknown, shared: {} as Record<string, unknown>, props: null as unknown, terminals: [] as unknown[] };
   const overlays: unknown[] = [];
   const closed: unknown[] = [];
   // The list's scroll position: the requests the view makes are what the sidebar would scroll by.
@@ -49,7 +49,7 @@ function harness(replies: unknown[] = [], storage = new Map<string, string>(), s
     machines: () => availability, exec: execGit, window: () => ({ active: true }), watchFolder: watch,
     ScrollHandle, theme, layout: () => env.layout,
     Popover: { new: () => element },
-    props: () => env.props, home: () => "/home/me",
+    props: () => env.props, home: () => "/home/me", terminals: () => env.terminals,
     openOverlay: (spec: unknown) => { overlays.push(spec); },
     closeOverlay: (id: unknown) => { closed.push(id); },
     keys: () => [],
@@ -609,6 +609,38 @@ test("space rows keep the full label and omit matching git details after an emoj
   expect(rowLabels("🐼 Herdr-App")).toEqual(["🐼", "🐼 Herdr-App", "topic", "↑2"]);
   expect(rowLabels("✌🏻 topic")).toEqual(["✌🏻", "✌🏻 topic", "herdr-app", "↑2"]);
   expect(rowLabels("🐼 topic", "└─")).toEqual(["🐼 topic", "↑2"]);
+});
+
+test("a space with an agent the nap mod put to sleep gets a 💤, on its row and in the rail", () => {
+  const asleepIn = new Function("View", `${source}; return asleepIn;`)(class {});
+  const term = (address: string, space: string, nap = true, state = "live") =>
+    ({ address, state, labels: { "herdr.space": space, ...(nap ? { "nap.session": "0b1c2d3e-4f50-4617-8293-a4b5c6d7e8f9" } : {}) } });
+  const map = asleepIn([term("t1", "a"), term("t2", "a"), term("t3", "b", false), term("t4", "c", true, "finished"), term("cloud/t1", "r1"), { address: "t9", state: "live" }]);
+  expect([...map]).toEqual([["a", 2], ["cloud/r1", 1]]);
+
+  const h = harness();
+  const t = new Proxy({}, { get: () => "#000000" });
+  h.env.terminals = [term("t1", "s1")];
+  h.view.asleep = asleepIn(h.env.terminals);
+  h.labels.length = 0;
+  h.view.row({ w: { id: "s1", name: "Acme" }, i: 0, g: null, tree: null }, t);
+  expect(h.labels).toEqual(["A", "Acme", "💤"]);
+  h.labels.length = 0;
+  h.view.row({ w: { id: "s2", name: "Globex" }, i: 1, g: null, tree: null }, t);
+  expect(h.labels).toEqual(["G", "Globex"]);
+  // The rail: the 💤 takes the quiet dot's place; an agent that needs you still shows its ●.
+  const rail = (status: string | null) => { h.labels.length = 0; h.view.compact({ w: { id: "s1", name: "Acme", status }, i: 0 }, t); return h.labels; };
+  expect(rail(null)).toEqual(["1", "💤"]);
+  expect(rail("done")).toEqual(["1", "●"]);
+  // A group's header says so only while folded, next to its ● when one needs you.
+  const head = (shut: boolean, status: string | null = null) => {
+    h.labels.length = 0;
+    h.view.groupHead({ id: "g1", name: "Acme" }, [{ w: { id: "s2", status: null } }, { w: { id: "s1", status } }], null, shut, true, t, false);
+    return h.labels;
+  };
+  expect(head(false)).toEqual(["Acme", "2"]);
+  expect(head(true)).toEqual(["Acme", "💤", "2"]);
+  expect(head(true, "blocked")).toEqual(["Acme", "💤", "●", "2"]);
 });
 
 test("sorting by name ignores case and a leading emoji, counts numbers, and keeps worktrees under their checkout", () => {

@@ -3,18 +3,20 @@
 // Changed from the original: a sort menu (Your order, Name, Last used) with the
 // last-use record it sorts by, and dragging only while the list is in your order;
 // groups of spaces under foldable headers (groups.js), with this mod's own menus
-// and dialogs for them (popups.js), the space menu among them.
+// and dialogs for them (popups.js), the space menu among them; a 💤 on a space
+// whose agent the agent-nap mod put to sleep.
 
 // Workspace spaces: stable colored avatars, worktrees under their checkout,
 // grouped by machine when more than one is known. After a space's name, the repo
-// its first terminal is in now, only where unusual: branch, ahead/behind. Agent state lives in the agents list, not here. Click to
+// its first terminal is in now, only where unusual: branch, ahead/behind. Agent state lives in the agents list, not here
+// (a 💤 says an agent there is asleep). Click to
 // switch, right-click for its menu, drag to reorder. The header's sort shows the list in your
 // order, by name or by last use. Your groups come first, each under a header
 // that folds, then the spaces in none; the saved order keeps a group's spaces together.
 
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, ScrollHandle, Popover } from "gpui-base";
-import { spaces, machines, panes, run, openOverlay, exec, hc, theme, shared, setShared, watchFolder, window, layout, props, home } from "herdr";
+import { spaces, machines, panes, terminals, run, openOverlay, exec, hc, theme, shared, setShared, watchFolder, window, layout, props, home } from "herdr";
 import { GROUPS, OTHER, readGroups, assign, forget, byGroup, suggest } from "./groups.js";
 import { MOD, openRole, SpaceMenu, GroupMenu, NameDialog, SuggestDialog } from "./popups.js";
 
@@ -107,6 +109,21 @@ export function glyph(status) {
 
 export function tone(t, status) {
   return t[status] ?? t.unknown;
+}
+
+// Spaces with an agent asleep, and how many: the agent-nap mod (github.com/boianmihailov/
+// herdr-mod-agent-nap) labels a sleeper's terminal nap.session. Labels name the space as its
+// machine does, so another machine's space gets that machine's prefix, as in spaces().
+export function asleepIn(list) {
+  const out = new Map();
+  for (const t of list) {
+    const space = t.labels?.["herdr.space"];
+    if (t.state !== "live" || !space || !t.labels?.["nap.session"]) continue;
+    const at = String(t.address).lastIndexOf("/");
+    const id = at < 0 ? space : `${t.address.slice(0, at)}/${space}`;
+    out.set(id, (out.get(id) ?? 0) + 1);
+  }
+  return out;
 }
 
 export default class Spaces extends View {
@@ -636,7 +653,9 @@ export default class Spaces extends View {
           .when(Boolean(tree), el => el.pl(22).child(svg("mods/workspace-chrome/branch.svg").size(13).flex_none().text_color(t.dim)))
           .when(!tree, el => el.child(h_flex().size(18).flex_none().rounded(5).bg(fill).items_center().justify_center().text_size(10.5).font_bold().text_color("#ffffff").child(spaceAvatar(w.name))))
           .child(div().flex_initial().min_w(SIDE_MIN).truncate().text_color(t.foreground).child(w.name))
-          .child(g ? this.gitTail(g, tree, w.name, t) : div().flex_1()),
+          .child(g ? this.gitTail(g, tree, w.name, t) : div().flex_1())
+          .when(this.asleep?.has(w.id), el => el.child(div().id(`nap-${w.id}`).flex_none().text_size(11)
+            .tooltip(this.asleep.get(w.id) === 1 ? "An agent is asleep here" : `${this.asleep.get(w.id)} agents are asleep here`).child("💤"))),
       );
   }
 
@@ -653,7 +672,9 @@ export default class Spaces extends View {
       .when(!w.active, (el) => el.hover((s) => s.bg(t.hover)))
       .on_click(() => run("space.select", { id: w.id }))
       .child(div().text_color(w.active ? t.foreground : t.muted).child(String(i + 1)))
-      .child(div().absolute().right(5).text_color(tone(t, w.status)).child(glyph(w.status))));
+      .child(this.asleep?.has(w.id) && glyph(w.status) === "·"
+        ? div().absolute().right(2).text_size(8).child("💤")
+        : div().absolute().right(5).text_color(tone(t, w.status)).child(glyph(w.status))));
   }
 
   // The header's buttons: sort, new space.
@@ -741,7 +762,8 @@ export default class Spaces extends View {
   }
 
   // A group's header: click folds it, right-click for its menu, drop a space on it
-  // to move the space in. Folded, it shows a ● when an agent in it is blocked or done.
+  // to move the space in. Folded, it shows a ● when an agent in it is blocked or done,
+  // and a 💤 when one is asleep.
   groupHead(g, rows, m, shut, first, t, collapsed) {
     const key = g?.id ?? OTHER;
     const name = g?.name ?? "Other";
@@ -769,16 +791,19 @@ export default class Spaces extends View {
         cx.notify();
       });
     const alert = shut && Boolean(calls);
+    const napping = shut && rows.some((r) => this.asleep?.has(r.w.id));
     if (collapsed) {
       return railCell(head.relative().w(RAIL_CELL).h(18).mt(first ? 2 : 6).rounded(5).justify_center()
         .text_size(9.5).font_semibold().text_color(t.dim)
         .tooltip(`${name} · ${rows.length} space${rows.length === 1 ? "" : "s"}${shut ? " · folded" : ""}`)
         .child([...name].slice(0, 3).join(""))
-        .when(alert, (el) => el.child(div().absolute().right(0).top(-3).text_size(8).text_color(tone(t, calls)).child("●"))));
+        .when(alert, (el) => el.child(div().absolute().right(0).top(-3).text_size(8).text_color(tone(t, calls)).child("●")))
+        .when(napping && !alert, (el) => el.child(div().absolute().right(-2).top(-4).text_size(7).child("💤"))));
     }
     return head.h(26).mt(first ? 0 : 6).px(8).gap(6).rounded(6).text_size(11.5).text_color(t.dim)
       .child(svg(`mods/workspace-chrome/chevron-${shut ? "right" : "down"}.svg`).size(11).flex_none())
       .child(div().flex_1().min_w(0).truncate().font_semibold().text_color(t.muted).child(name))
+      .when(napping, (el) => el.child(div().flex_none().text_size(10).child("💤")))
       .when(alert, (el) => el.child(div().flex_none().text_color(tone(t, calls)).child("●")))
       .child(div().flex_none().child(String(rows.length)));
   }
@@ -836,6 +861,7 @@ export default class Spaces extends View {
       changed = true;
     }
     if (changed) setShared("space.colors", kept);
+    this.asleep = asleepIn(terminals());
     const list = this.grouped(t, collapsed);
     // Bring the active space into view when it, or its place in the list, changes; a row already in view stays put.
     const active = sp.find(p => p.active)?.id;

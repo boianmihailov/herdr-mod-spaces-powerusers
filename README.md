@@ -28,9 +28,24 @@ herdr-app do layout.clone '{"name":"main","as":"main-powerusers"}'
 ```
 
 Then, in `~/.config/herdr-app/layouts/main-powerusers.json`, change the block with
-`"id": "spaces"` to `"content": { "mod": "spaces-powerusers" }`. The window follows at
-once. `herdr-app do layout.switch --name main` goes back to Herdr's own sidebar. Your
+`"id": "spaces"` to `"content": { "mod": "spaces-powerusers", "props": { "search": true } }`.
+The window follows at once. `search` keeps the "Search or run" field that Herdr's layout
+(0.1.19 and later) shows over its spaces on macOS; leave it out in a layout from before 0.1.19. `herdr-app do layout.switch --name main` goes back to Herdr's own sidebar. Your
 groups stay saved for when you come back.
+
+Spaces show a colored square with their first letter, or color dots like Herdr's own
+sidebar when the layout's Space marks option (Settings › Look, Herdr 0.1.19 and later) is
+Color. Layouts cloned from Herdr 0.1.19 or later have that option already. An older clone can add it at the
+top of its file:
+
+```json
+"options": {
+  "space_marks": {
+    "kind": "choice", "label": "Space marks", "default": "letter",
+    "choices": [{ "value": "letter", "label": "Letter" }, { "value": "color", "label": "Color" }]
+  }
+}
+```
 
 Like Herdr's sidebar, it runs `git` in your spaces' folders and `hc machine` commands.
 Built from herdr-app 0.1.18. [RECIPE.md](RECIPE.md) describes exactly what it does.

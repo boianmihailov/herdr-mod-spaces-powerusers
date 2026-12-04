@@ -13,7 +13,7 @@ function harness(replies: unknown[] = [], storage = new Map<string, string>(), s
   const availability = [{ name: null as string | null, layout: "ready" }];
   const moves: { id: string; index: number }[] = [];
   const handlers: Record<string, (...args: any[]) => void> = {};
-  const env = { layout: null as unknown, shared: {} as Record<string, unknown>, props: null as unknown, terminals: [] as unknown[] };
+  const env = { layout: null as unknown, shared: {} as Record<string, unknown>, props: null as unknown, terminals: [] as unknown[], options: {} as Record<string, unknown> };
   const overlays: unknown[] = [];
   const closed: unknown[] = [];
   // The list's scroll position: the requests the view makes are what the sidebar would scroll by.
@@ -42,7 +42,7 @@ function harness(replies: unknown[] = [], storage = new Map<string, string>(), s
       expect(name).toBe("space.move");
       moves.push(args);
     },
-    v_flex: () => element, h_flex: () => element, div: () => element, svg: () => element,
+    v_flex: () => element, h_flex: () => element, div: () => element, svg: () => element, image: () => element,
     // Shared state, as every mod sees it (the groups live here).
     shared: (key: string) => env.shared[key] ?? null,
     setShared: (key: string, value: unknown) => { env.shared[key] = value; },
@@ -53,6 +53,8 @@ function harness(replies: unknown[] = [], storage = new Map<string, string>(), s
     openOverlay: (spec: unknown) => { overlays.push(spec); },
     closeOverlay: (id: unknown) => { closed.push(id); },
     keys: () => [],
+    // The namespace import: layoutOptions() is Herdr 0.1.19's.
+    herdr: { layoutOptions: () => env.options },
     InputState: { new: ({ value }: { value: string }) => ({ value: () => value, set_selected_range() {}, on() {}, focus() {} }) },
     Input: { new: () => element },
   };
@@ -611,6 +613,25 @@ test("space rows keep the full label and omit matching git details after an emoj
   expect(rowLabels("🐼 topic", "└─")).toEqual(["🐼 topic", "↑2"]);
 });
 
+test("the layout's Space marks option swaps the letter for Herdr's color dot", () => {
+  const h = harness();
+  const t = new Proxy({}, { get: () => "#000000" });
+  const marks = (name: string, tree: string | null = null) => {
+    h.labels.length = 0;
+    h.view.row({ w: { id: "s1", name }, i: 0, g: null, tree }, t);
+    return h.labels;
+  };
+  // No option (another layout, an older Herdr): the letter, as before.
+  expect(marks("Acme")).toEqual(["A", "Acme"]);
+  h.env.options = { space_marks: "letter" };
+  expect(marks("🐼 notes")).toEqual(["🐼", "🐼 notes"]);
+  // Dots: no letter; a leading emoji is the mark, and the name goes on without it.
+  h.env.options = { space_marks: "color" };
+  expect(marks("Acme")).toEqual(["Acme"]);
+  expect(marks("🐼 notes")).toEqual(["🐼", "notes"]);
+  expect(marks("🐼 topic", "└─")).toEqual(["🐼 topic"]);
+});
+
 test("a space with an agent the nap mod put to sleep gets a 💤, on its row and in the rail", () => {
   const asleepIn = new Function("View", `${source}; return asleepIn;`)(class {});
   const term = (address: string, space: string, nap = true, state = "live") =>
@@ -925,4 +946,19 @@ test("the sidebar proposes by each space's project folder: its repo's, else its 
   h.view.git[JSON.stringify([null, folders.wt])] = { repo, linked: true };
   h.view.lastRows = h.view.arranged(h.rows());
   expect(h.view.proposals().map((g: any) => [g.name, g.spaces.map((s: any) => s.id)])).toEqual([["Clients", ["web", "docs"]], ["Other", ["loose"]]]);
+});
+
+test("Search or run sits over the list only where Herdr's top row leaves it out", () => {
+  let w: Record<string, unknown> = { platform: "macos", fullscreen: false };
+  const { wantsSearch, formatShortcut } = new Function("View", "window", `${source}; return { wantsSearch, formatShortcut };`)(class {}, () => w);
+  expect(wantsSearch(true, false)).toBe(true);
+  // Not asked for by the layout, the rail, full screen (the top row has it), or not a Mac.
+  expect(wantsSearch(undefined, false)).toBe(false);
+  expect(wantsSearch(true, true)).toBe(false);
+  w = { platform: "macos", fullscreen: true };
+  expect(wantsSearch(true, false)).toBe(false);
+  w = { platform: "linux" };
+  expect(wantsSearch(true, false)).toBe(false);
+  expect(formatShortcut("cmd-shift-p", true)).toBe("⇧⌘P");
+  expect(formatShortcut("ctrl-shift-p", false)).toBe("Ctrl ⇧ P");
 });

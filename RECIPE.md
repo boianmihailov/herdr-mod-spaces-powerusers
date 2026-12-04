@@ -38,9 +38,16 @@ The sidebar block Herdr ships (the `spaces` mod of herdr-app 0.1.18), with these
   11.5 px `dim`, indented 28 px.
 - **Rows** as Herdr draws them: 30 px tall (28 px for a worktree), an 18 px colored avatar
   with the name's first letter or leading emoji, the name, and the repo, branch and
-  ahead/behind only where unusual. A worktree sits indented under its checkout with a
+  ahead/behind only where unusual. When the layout's `space_marks` option is `"color"`
+  (read with `layoutOptions()` through `import * as herdr`, so Herdr before 0.1.19 still
+  loads the mod), the avatar is instead a 9 px rounded square in the theme's color, in a
+  15 px cell. A leading emoji takes the square's place and leaves the name. A worktree
+  sits indented under its checkout with a
   branch icon. A space with an agent asleep ends its row with an 11 px 💤 whose tooltip
   is "An agent is asleep here" (or "N agents are asleep here").
+- **Search or run**: with props `{ "search": true }`, on macOS with the sidebar open and
+  not full screen, a 28 px field over the header opens the palette, as Herdr 0.1.19's layout
+  draws it there (`search.js`); its shortcut shows from 210 px wide.
 - **Narrow rail** (sidebar under 160 px): Herdr's numbered cells. Each group starts with
   a 32 × 18 px cell holding the first three characters of its name in 9.5 px semibold
   `dim`. Its tooltip is "Name · N spaces", plus " · folded" when folded. A folded group's

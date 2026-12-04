@@ -2,7 +2,7 @@
 // those names in), exports made plain, in dependency order.
 import { readFile } from "node:fs/promises";
 
-const FILES = ["groups.js", "popups.js", "main.js"];
+const FILES = ["groups.js", "popups.js", "search.js", "main.js"];
 
 export async function modSource() {
   const parts = await Promise.all(FILES.map((f) => readFile(new URL(`../mods/spaces-powerusers/${f}`, import.meta.url), "utf8")));

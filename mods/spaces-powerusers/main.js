@@ -17,7 +17,11 @@
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, ScrollHandle, Popover } from "gpui-base";
 import { spaces, machines, panes, terminals, agents, run, openOverlay, exec, hc, theme, shared, setShared, watchFolder, window, layout, props, home } from "herdr";
+// layoutOptions() came in Herdr 0.1.19: read through the namespace, an older Herdr has none
+// (a named import of it would stop the mod from loading there).
+import * as herdr from "herdr";
 import { GROUPS, OTHER, readGroups, assign, forget, byGroup, suggest } from "./groups.js";
+import { wantsSearch, searchRow } from "./search.js";
 import { MOD, openRole, SpaceMenu, GroupMenu, NameDialog, SuggestDialog } from "./popups.js";
 
 const ROLES = { space: SpaceMenu, group: GroupMenu, name: NameDialog, suggest: SuggestDialog };
@@ -84,6 +88,10 @@ const EMOJI = /^(?:[#*0-9]\uFE0F?\u20E3|\p{Regional_Indicator}{2}|(?:\p{Emoji_Pr
 function spaceAvatar(name) {
   return EMOJI.exec(name)?.[0] ?? ([...name][0]?.toUpperCase() ?? "?");
 }
+
+// How a space is marked: a colored square with its first letter, or, when the layout's
+// Space marks option is "color" (Settings › Look), a color dot like Herdr's own sidebar.
+const dots = () => herdr.layoutOptions?.()?.space_marks === "color";
 
 // How the list can be shown. "user" is the saved order: dragging changes it, and
 // space.next and alt+number follow it. The others change only how this list shows it.
@@ -605,7 +613,11 @@ export default class Spaces extends View {
     const fromIndex = this.pressed === null ? -1 : spaces().findIndex(s => s.id === this.pressed);
     const colors = shared("space.colors") ?? {};
     const color = colors[w.id] ?? "ansi6";
-    const fill = color.startsWith("#") ? color : (MARK[color] ?? t[color]);
+    const dot = dots();
+    // A dot takes the theme's color, as Herdr's does; a letter needs the strong one under it.
+    const fill = color.startsWith("#") ? color : dot ? (t[color] ?? MARK[color]) : (MARK[color] ?? t[color]);
+    // With dots, a leading emoji is the mark, so the name goes on without it.
+    const emoji = dot && !tree ? EMOJI.exec(w.name)?.[0] : null;
     return v_flex()
       .relative()
       .id(`space-${w.id}`)
@@ -653,8 +665,10 @@ export default class Spaces extends View {
           .gap(9)
           .items_center()
           .when(Boolean(tree), el => el.pl(22).child(svg("mods/workspace-chrome/branch.svg").size(13).flex_none().text_color(t.dim)))
-          .when(!tree, el => el.child(h_flex().size(18).flex_none().rounded(5).bg(fill).items_center().justify_center().text_size(10.5).font_bold().text_color("#ffffff").child(spaceAvatar(w.name))))
-          .child(div().flex_initial().min_w(SIDE_MIN).truncate().text_color(t.foreground).child(w.name))
+          .when(!tree && !dot, el => el.child(h_flex().size(18).flex_none().rounded(5).bg(fill).items_center().justify_center().text_size(10.5).font_bold().text_color("#ffffff").child(spaceAvatar(w.name))))
+          .when(!tree && dot, el => el.child(h_flex().w(15).flex_none().items_center().justify_center()
+            .child(emoji ? div().text_size(13).child(emoji) : div().size(9).rounded(3).bg(fill))))
+          .child(div().flex_initial().min_w(SIDE_MIN).truncate().text_color(t.foreground).child(emoji ? w.name.slice(emoji.length).trimStart() : w.name))
           .child(g ? this.gitTail(g, tree, w.name, t) : div().flex_1())
           .when(this.asleep?.has(w.id), el => el.child(div().id(`nap-${w.id}`).flex_none().text_size(11)
             .tooltip(this.asleep.get(w.id) === 1 ? "An agent is asleep here" : `${this.asleep.get(w.id)} agents are asleep here`).child("💤"))),
@@ -873,6 +887,7 @@ export default class Spaces extends View {
       if (this.activeAt >= 0) this.scroll.scroll_to_item(this.activeAt);
     }
     return v_flex().size_full().min_h(0).bg(t.chrome).text_size(13)
+      .when(wantsSearch(props()?.search, collapsed), el => el.child(searchRow(t, find(layout(), "sidebar")?.size?.px ?? 268)))
       .child(h_flex().h(31).pl(16).pr(10).items_center().justify_between().text_size(11.5).text_color(t.dim)
         .when(collapsed, el => el.pl(0).pr(0).justify_center())
         .when(!collapsed, el => el.child(div().flex_1().min_w(0).truncate().child("Spaces"))
